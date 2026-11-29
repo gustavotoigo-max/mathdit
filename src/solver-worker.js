@@ -8,7 +8,7 @@ async function init() {
   postMessage({ type: 'status', msg: 'Carregando o motor matemático… (só demora na primeira vez)' });
   py = await loadPyodide({ indexURL: url('./py/') });
   postMessage({ type: 'status', msg: 'Carregando o SymPy…' });
-  await py.loadPackage([url('./py/mpmath-1.3.0-py3-none-any.whl'), url('./py/sympy-1.14.0-py3-none-any.whl')]);
+  await py.loadPackage([url('./py/mpmath-1.3.0-py3-none-any.whl'), url('./py/sympy-1.14.0-py3-none-any.whl'), url('./py/antlr4_python3_runtime-4.11.1-py3-none-any.whl')]);
   postMessage({ type: 'status', msg: 'Preparando o resolvedor…' });
   const src = await (await fetch(url('./solver.py'))).text();
   py.runPython(src);

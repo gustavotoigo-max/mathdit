@@ -189,6 +189,17 @@ mjx-assistive-mml{display:none!important}
 .plz{position:absolute;right:10px;bottom:calc(10px + var(--sb));display:flex;flex-direction:column;gap:6px}
 .plz .hb{background:rgba(23,25,30,.85);color:#fff}
 @media (min-width:900px){.plwrap{flex-direction:row}.plside{width:360px;max-height:none;border-bottom:0;border-right:1px solid var(--line)}.plpts{flex-wrap:wrap}}
+.plsugg{margin:6px 0}
+.massist{margin:8px 0 4px;padding:8px 10px;border-radius:12px;background:#1b1e24;border:1px solid var(--line)}
+.massist:empty{display:none}
+.massist .mx{font-size:18px}
+.sgh{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lnk{color:var(--acc);font-size:13px;padding:6px 4px;flex:none}
+.sgg{margin-top:4px}
+.sgp{font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.mono{font-family:'NMono',monospace}
+.chip.sgc{font-size:13px;height:34px}
+.chip.sgc .mono{font-size:12px}
 .pop{position:fixed;z-index:45;background:var(--chrome2);border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.5);padding:6px;width:min(330px,calc(100vw - 16px))}
 .pop button{display:flex;gap:12px;align-items:center;width:100%;padding:10px;border-radius:10px;text-align:left}
 .pop button:active{background:var(--chip)}
@@ -1787,14 +1798,48 @@ function openMathDialog(pi, pt, obj) {
     <div class="mprev" id="mprev">Carregando o editor de fórmulas…</div>
     <div id="merr"></div>
     <textarea class="mtex" id="mtex" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Ex.: x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}">${esc(obj ? obj.latex : '')}</textarea>
+    <div class="massist" id="massist"></div>
     <div class="lbl" style="margin-top:8px">Modelos</div><div class="mrow">${btns(MT_TPL, 'tp')}</div>
     <div class="lbl">Símbolos</div><div class="mrow">${btns(MT_SYM, 'sy')}</div>
     <div class="lbl">Exemplos</div><div class="mrow">${btns(MT_EX, 'ex')}</div>
     <div class="row" id="mcol">${PEN_COLORS.slice(0, 9).map(c => `<button class="sw${c === color ? ' on' : ''}" data-c="${c}" style="background:${c}" aria-label="cor"></button>`).join('')}</div>
     <div class="row" id="msz"><span class="lbl" style="align-self:center">Tamanho</span>${[20, 32, 44, 60].map(z => `<button class="chip${z === size ? ' on' : ''}" data-z="${z}">${z}</button>`).join('')}</div>
     <div class="acts">${obj ? '<button class="btn danger" data-r="del">Excluir</button>' : ''}<button class="btn" data-r="x">Cancelar</button><button class="btn pri" id="mok">${obj ? 'Salvar' : 'Inserir'}</button></div>`, (m, close) => {
-    const ta = $('#mtex', m), prev = $('#mprev', m), errEl = $('#merr', m);
-    let tmr = 0, seq = 0;
+    const ta = $('#mtex', m), prev = $('#mprev', m), errEl = $('#merr', m), as = $('#massist', m);
+    let tmr = 0, seq = 0, aseq = 0, atmr = 0, lastAsk = '';
+    // ---- assistente: calcula resultado/passos/gráfico da fórmula digitada
+    const assistIdle = () => { as.innerHTML = ta.value.trim() ? `<button class="chip" id="mcalc">${ico('math')} Calcular resultado, passos e gráfico</button>` : ''; };
+    const runAssist = async () => {
+      const latex = ta.value.trim(); if (!latex || latex === lastAsk) return;
+      lastAsk = latex; const my = ++aseq;
+      as.innerHTML = `<div class="svst" style="display:flex;margin:0"><span class="spn"></span><span>${SOLV.ready ? 'Calculando…' : 'Carregando o resolvedor… (só demora na primeira vez)'}</span></div>`;
+      const r = await solveReq({ kind: 'latex', latex });
+      if (my !== aseq) return;
+      if (!r.ok) { as.innerHTML = `<div class="lbl" style="padding:4px 0">${esc(r.error || 'Não deu para calcular esta fórmula.')}</div>`; if (r.fatal) lastAsk = ''; return; }
+      addSuggestions(latex, r.kind, r.plots || []);
+      const srcs = (r.plots || []).map(p => p.src).filter(plottable);
+      as.innerHTML = `<div class="lbl">Sugestão · ${esc(KN_ALL[r.kind] || 'Resultado')} · ${r.steps.length} passos</div><div class="mx mxa"></div>
+        <div class="acts2">
+          <button class="chip" data-mi="ans">${ico('check')} Inserir com a resposta</button>
+          <button class="chip" data-mi="steps">${ico('math')} Inserir com passo a passo</button>
+          ${srcs.length ? `<button class="chip" data-mi="plot">${ico('plot')} Inserir com o gráfico</button><button class="chip" data-mi="openplot">${ico('plot')} Abrir no gráfico</button>` : ''}
+        </div>`;
+      renderTex(r.answer, $('.mxa', as));
+      as._r = r; as._srcs = srcs;
+    };
+    const scheduleAssist = () => { clearTimeout(atmr); if (!ta.value.trim()) { as.innerHTML = ''; lastAsk = ''; return; } if (SOLV.ready) atmr = setTimeout(runAssist, 900); else if (ta.value.trim() !== lastAsk) assistIdle(); };
+    const commitFormula = async () => {
+      const latex = ta.value.trim(); if (!latex) { ta.focus(); return null; }
+      const r = await texToSvg(latex, color, size);
+      if (r.err || !r.src) { errEl.textContent = 'Corrija a fórmula antes de inserir: ' + (r.err || 'erro'); return null; }
+      st.color = color; st.size = size; saveSet();
+      const base = { type: 'math', latex, color, size, src: r.src, iid: uid(), w: r.w, h: r.h };
+      let o;
+      if (obj) { o = { ...obj, ...base }; pushHistory(); replaceObj(pi, obj, o); afterChange(pi); }
+      else { o = { id: uid(), ...base, x: pt.x - r.w / 2, y: pt.y - r.h / 2 }; addObj(pi, o); }
+      S.sel = { page: pi, id: o.id };
+      return o;
+    };
     const update = async () => {
       const my = ++seq, latex = ta.value;
       try {
@@ -1805,25 +1850,28 @@ function openMathDialog(pi, pt, obj) {
         if (r.src) { prev.innerHTML = ''; const im = new Image(); im.src = r.src; im.alt = 'prévia'; im.style.height = Math.max(24, Math.min(200, r.h * 1.4)) + 'px'; prev.appendChild(im); }
       } catch (e) { prev.textContent = 'Não consegui carregar o editor de fórmulas.'; }
     };
-    ta.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(update, 220); });
-    update(); setTimeout(() => ta.focus(), 80);
+    ta.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(update, 220); scheduleAssist(); });
+    update(); scheduleAssist(); setTimeout(() => ta.focus(), 80);
     m.addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b) return;
+      if (b.id === 'mcalc') { runAssist(); return; }
+      if (b.dataset.mi) {
+        const r = as._r, srcs = as._srcs || [], kind = b.dataset.mi;
+        const o = await commitFormula(); if (!o) return;
+        close('ok');
+        if (kind === 'ans') await insertMathLatex(r.answer, Math.max(16, size * 0.85), color);
+        else if (kind === 'steps') await insertMathLatex(stepsLatex(r), 16);
+        else if (kind === 'plot') { const src = plotImageFor(srcs); if (src) placeImageSrc(src, await loadImage(src)); }
+        else if (kind === 'openplot') { openPlot(srcs); return; }
+        toast('Inserido ao lado da fórmula. Arraste para ajustar.');
+        return;
+      }
       if (b.dataset.tp) insertTpl(ta, MT_TPL[+b.dataset.tp][1]);
       else if (b.dataset.sy) insertTpl(ta, MT_SYM[+b.dataset.sy][1]);
       else if (b.dataset.ex) { ta.value = MT_EX[+b.dataset.ex][1]; ta.dispatchEvent(new Event('input')); }
       else if (b.dataset.c) { color = b.dataset.c; m.querySelectorAll('#mcol .sw').forEach(x => x.classList.toggle('on', x === b)); update(); }
       else if (b.dataset.z) { size = +b.dataset.z; m.querySelectorAll('#msz .chip').forEach(x => x.classList.toggle('on', x === b)); update(); }
-      else if (b.id === 'mok') {
-        const latex = ta.value.trim(); if (!latex) { ta.focus(); return; }
-        const r = await texToSvg(latex, color, size);
-        if (r.err || !r.src) { errEl.textContent = 'Corrija a fórmula antes de inserir: ' + (r.err || 'erro'); return; }
-        st.color = color; st.size = size; saveSet();
-        const base = { type: 'math', latex, color, size, src: r.src, iid: uid(), w: r.w, h: r.h };
-        if (obj) { pushHistory(); replaceObj(pi, obj, { ...obj, ...base }); afterChange(pi); }
-        else { const o = { id: uid(), ...base, x: pt.x - r.w / 2, y: pt.y - r.h / 2 }; addObj(pi, o); }
-        close('ok');
-      }
+      else if (b.id === 'mok') { const o = await commitFormula(); if (o) close('ok'); }
     });
   }).then(r => { if (r === 'del' && obj) removeObj(pi, obj); });
 }
@@ -1861,20 +1909,43 @@ function visibleCenter(pi) {
   const p = S.doc.pages[pi], vr = V.getBoundingClientRect(), pr = p.el.getBoundingClientRect();
   return { x: p.w / 2, y: clamp(((vr.top + vr.height / 2) - pr.top) / S.zoom, 0, p.h) };
 }
+function nearPos(p, b, w, h, prefer) {
+  const gap = 12, cy = clamp(b.y + b.h / 2 - h / 2, 4, Math.max(4, p.h - h)), cx = clamp(b.x, 4, Math.max(4, p.w - w));
+  const below = () => b.y + b.h + gap + h <= p.h ? { x: cx, y: b.y + b.h + gap } : null;
+  const above = () => b.y - gap - h >= 0 ? { x: cx, y: b.y - gap - h } : null;
+  const right = () => b.x + b.w + gap + w <= p.w ? { x: b.x + b.w + gap, y: cy } : null;
+  const left = () => b.x - gap - w >= 0 ? { x: b.x - gap - w, y: cy } : null;
+  for (const f of (prefer === 'below' ? [below, right, above, left] : [right, left, below, above])) { const r = f(); if (r) return r; }
+  return { x: cx, y: clamp(b.y + b.h + gap, 4, Math.max(4, p.h - h)) }; // sem espaço: sobrepõe (dá para mover depois)
+}
 async function insertMathLatex(latex, size, color) {
   if (!S.doc) { toast('Abra ou crie um PDF primeiro.'); return false; }
   const r = await texToSvg(latex, color || '#111111', size || 28);
   if (r.err || !r.src) { toast('Não consegui montar a fórmula.'); return false; }
-  const pi = currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
+  const so = selObj(), near = so && ['math', 'text', 'image', 'tag'].includes(so.type) ? { pi: S.sel.page, b: bbox(so) } : null;
+  const pi = near ? near.pi : currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
   let w = r.w, h = r.h; const k = Math.min(1, (p.w * 0.9) / w); w *= k; h *= k;
-  const o = { id: uid(), type: 'math', latex, color: color || '#111111', size: (size || 28) * k, src: r.src, iid: uid(), w, h, x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)) };
+  const pos = near ? nearPos(p, near.b, w, h, 'below') : { x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)) };
+  const o = { id: uid(), type: 'math', latex, color: color || '#111111', size: (size || 28) * k, src: r.src, iid: uid(), w, h, x: pos.x, y: pos.y };
   addObj(pi, o); S.sel = { page: pi, id: o.id }; setTool('select');
   return true;
 }
 function placeImageSrc(src, im) {
-  const pi = currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
-  let w = im.naturalWidth, h = im.naturalHeight; const k = Math.min(1, p.w * 0.8 / w, p.h * 0.6 / h); w *= k; h *= k;
-  const o = { id: uid(), type: 'image', iid: uid(), src, x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)), w, h };
+  // se houver uma equação/texto selecionado, o gráfico vai ao lado dela (pode sobrepor outras anotações)
+  const so = selObj(), near = so && ['math', 'text', 'image', 'tag'].includes(so.type) ? { pi: S.sel.page, b: bbox(so) } : null;
+  const pi = near ? near.pi : currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
+  let w = im.naturalWidth, h = im.naturalHeight; const k = Math.min(1, p.w * (near ? 0.5 : 0.8) / w, p.h * 0.45 / h); w *= k; h *= k;
+  let x = (p.w - w) / 2, y = clamp(c.y - h / 2, 4, Math.max(4, p.h - h));
+  if (near) {
+    const b = near.b, gap = 12, aR = p.w - (b.x + b.w) - gap - 6, aL = b.x - gap - 6, side = Math.max(aR, aL);
+    const fitSide = side >= w || side >= 170;
+    if (fitSide) {
+      if (side < w) { const r = side / w; w *= r; h *= r; }
+      x = aR >= aL ? b.x + b.w + gap : b.x - gap - w;
+      y = clamp(b.y + b.h / 2 - h / 2, 4, Math.max(4, p.h - h));
+    } else ({ x, y } = nearPos(p, b, w, h, 'below'));
+  }
+  const o = { id: uid(), type: 'image', iid: uid(), src, x, y, w, h };
   imgCache.set(o.iid, im); addObj(pi, o); S.sel = { page: pi, id: o.id }; setTool('select');
 }
 
@@ -1983,6 +2054,7 @@ async function svSolve() {
   $('#sv-go').disabled = false; svStatus('');
   if (!r.ok) { out.innerHTML = `<div class="sverr">${esc(r.error || 'Não consegui resolver.')}</div>`; return; }
   SV.last = r;
+  addSuggestions(text, r.kind, r.plots || []);
   const KN = Object.fromEntries(SV_KINDS); KN.inequality = 'Inequação';
   out.innerHTML = `<div class="lbl" style="margin:14px 0 6px">${SV.kind === 'auto' ? 'Detectado: ' + esc(KN[r.kind] || r.kind) + ' · ' : ''}${r.steps.length} passos</div>`;
   let n = 0;
@@ -2010,7 +2082,7 @@ async function svSolve() {
     else if (a === 'latex') toast(await copyText(r.answer) ? 'LaTeX copiado.' : 'Não consegui copiar aqui.');
     else if (a === 'ins') { if (await insertMathLatex(r.answer, 28)) { closePanel('psolve'); toast('Resposta inserida. Arraste para posicionar.'); } }
     else if (a === 'insall') { if (await insertMathLatex(stepsLatex(r), 16)) { closePanel('psolve'); toast('Resolução inserida. Puxe os cantos para ajustar o tamanho.'); } }
-    else if (a === 'plot') openPlot(r.plots);
+    else if (a === 'plot') { const n = openPlot(r.plots.map(p => p.src)); if (n) toast(n + (n > 1 ? ' funções adicionadas' : ' função adicionada') + ' ao gráfico (sobreposto às que já estavam).'); }
   });
   setTimeout(() => out.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
 }
@@ -2033,6 +2105,40 @@ function openSolver(prefill) {
 }
 
 /* ---------------- Gráficos ---------------- */
+const KN_ALL = Object.assign(Object.fromEntries(SV_KINDS), { inequality: 'Inequação', function: 'Fórmula (função)', auto: '' });
+const SUGG = { list: [] };
+try { SUGG.list = JSON.parse(localStorage.getItem('pdfnotas.sugg') || '[]') || []; } catch (e) { SUGG.list = []; }
+function saveSugg() { try { localStorage.setItem('pdfnotas.sugg', JSON.stringify(SUGG.list.slice(0, 12))); } catch (e) { } }
+const normSrc = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+function plottable(src) {
+  try { const f = compileExpr(src); let ok = 0; for (let x = -9.7; x <= 10; x += 0.53) { const v = f(x); if (isFinite(v)) ok++; } return ok >= 4; } catch (e) { return false; }
+}
+function addSuggestions(problem, kind, plots) {
+  const items = (plots || []).filter(p => p && p.src && plottable(p.src)).map(p => ({ src: p.src, label: p.label || 'f(x)' }));
+  if (items.length === 1 && items[0].label === 'lado esquerdo') items[0].label = 'f(x)';
+  if (!items.length) return;
+  SUGG.list = SUGG.list.filter(g => g.problem !== problem);
+  SUGG.list.unshift({ problem, kind, items, t: Date.now() });
+  SUGG.list = SUGG.list.slice(0, 12); saveSugg(); renderSugg();
+}
+const isPlotted = src => PL.fns.some(f => normSrc(f.src) === normSrc(src));
+const shortSrc = s => s.length > 34 ? s.slice(0, 32) + '…' : s;
+function renderSugg() {
+  const el = $('#pl-sugg'); if (!el) return;
+  if (!SUGG.list.length) { el.innerHTML = '<span class="lbl">As funções das contas que você resolver em "Resolver passo a passo" aparecem aqui como sugestões.</span>'; return; }
+  el.innerHTML = `<div class="sgh"><span class="lbl">Sugestões das suas resoluções · toque para sobrepor no gráfico</span><button class="lnk" data-sgclear>Limpar</button></div>`
+    + SUGG.list.slice(0, 6).map((g, gi) => `<div class="sgg"><div class="sgp">${esc(KN_ALL[g.kind] || '')}${KN_ALL[g.kind] ? ' · ' : ''}<span class="mono">${esc(g.problem.replace(/\n/g, ' ; '))}</span></div>
+      <div class="mrow">${g.items.length > 1 ? `<button class="chip" data-sga="${gi}">${g.items.every(it => isPlotted(it.src)) ? 'Tirar todas' : 'Sobrepor todas'}</button>` : ''}${g.items.map((it, ii) => `<button class="chip sgc${isPlotted(it.src) ? ' on' : ''}" data-sg="${gi}:${ii}">${isPlotted(it.src) ? '✓' : '+'} ${esc(it.label)}: <span class="mono">${esc(shortSrc(it.src))}</span></button>`).join('')}</div></div>`).join('');
+}
+function removeFnBySrc(src) {
+  const k = PL.fns.findIndex(f => normSrc(f.src) === normSrc(src)); if (k < 0) return;
+  PL.fns.splice(k, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]);
+  if (!PL.fns.length) { addFn(''); }
+}
+function toggleSugg(src) {
+  if (isPlotted(src)) removeFnBySrc(src); else addPlotFns([src]);
+  renderFns(); renderSugg(); PL.trace = null; plotSchedule();
+}
 const PL_COLORS = ['#e53935', '#1e88e5', '#43a047', '#8e24aa', '#fb8c00', '#00897b', '#6d4c41'];
 const PL = { fns: [], cx: 0, cy: 0, sx: 40, sy: 40, trace: null, pts: [], el: null, cv: null };
 const MF = {
@@ -2201,37 +2307,60 @@ function computePoints() {
 }
 function renderFns() {
   $('#pl-fns').innerHTML = PL.fns.map((f, n) => `<div class="plf${f.err ? ' err' : ''}"><button class="dot${f.hidden ? ' off' : ''}" data-tog="${n}" style="background:${f.color}" aria-label="mostrar/ocultar"></button><span class="lbl">f${n + 1}(x) =</span><input type="text" data-fn="${n}" value="${esc(f.src)}" placeholder="ex.: x^2 - 2" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="hb" data-del="${n}" aria-label="Remover">${ico('close')}</button></div>`).join('')
-    + `<button class="chip" id="pl-add">+ Adicionar função</button>`;
+    + `<div class="row" style="margin:4px 0"><button class="chip" id="pl-add">+ Adicionar função</button>${PL.fns.filter(f => f.src.trim()).length > 1 ? '<button class="chip" id="pl-clear">Limpar gráfico</button>' : ''}</div>`;
+}
+// adiciona funções por cima das que já estão no gráfico (não substitui); devolve quantas entraram
+function addPlotFns(srcs) {
+  const wasEmpty = !PL.fns.some(f => f.fn);
+  PL.fns = PL.fns.filter(f => f.src.trim() && !(f.isDefault && f.src === 'x^2 - 2'));
+  let n = 0;
+  for (const s of srcs) { if (!s || isPlotted(s) || PL.fns.length >= 10) continue; addFn(s); n++; }
+  if (!PL.fns.length) addFn('');
+  PL.fns.forEach((f, i) => f.color = PL_COLORS[i % PL_COLORS.length]);
+  PL.needFit = wasEmpty;
+  return n;
 }
 function setFn(n, src) { const f = PL.fns[n]; f.src = src; try { f.fn = src.trim() ? compileExpr(src) : null; f.err = false; } catch (e) { f.fn = null; f.err = !!src.trim(); } }
-function addFn(src) { const n = PL.fns.length; PL.fns.push({ src: '', color: PL_COLORS[n % PL_COLORS.length] }); setFn(n, src || ''); }
-function fitView() {
+function addFn(src, isDefault) { const n = PL.fns.length; PL.fns.push({ src: '', color: PL_COLORS[n % PL_COLORS.length], isDefault: !!isDefault }); setFn(n, src || ''); }
+function fitView() { const cv = PL.cv; Object.assign(PL, computeFit(PL.fns, cv.clientWidth || 360, cv.clientHeight || 300)); }
+function computeFit(fns, W, H) {
   // escala igual nos dois eixos (x de −10 a 10); só ajusta o eixo y se a curva ficar quase toda fora da tela
-  const cv = PL.cv, W = cv.clientWidth || 360, H = cv.clientHeight || 300;
-  PL.sx = PL.sy = W / 20; PL.cx = 0; PL.cy = 0;
+  const PL = { sx: W / 20, sy: W / 20, cx: 0, cy: 0 };
   const ys = [];
-  for (const f of PL.fns) { if (!f.fn || f.hidden) continue; for (let i = 0; i <= 400; i++) { const xv = -10 + i / 20; let yv; try { yv = f.fn(xv); } catch (e) { } if (isFinite(yv)) ys.push(yv); } }
-  if (!ys.length) return;
+  for (const f of fns) { if (!f.fn || f.hidden) continue; for (let i = 0; i <= 400; i++) { const xv = -10 + i / 20; let yv; try { yv = f.fn(xv); } catch (e) { } if (isFinite(yv)) ys.push(yv); } }
+  if (!ys.length) return PL;
   const half = H / 2 / PL.sy, inside = ys.filter(v => Math.abs(v) <= half).length;
-  if (inside / ys.length >= 0.25) return;
+  if (inside / ys.length >= 0.25) return PL;
   ys.sort((a, b) => a - b);
   const lo = ys[Math.floor(ys.length * 0.1)], hi = ys[Math.floor(ys.length * 0.9)];
   PL.cy = (lo + hi) / 2;
   if (hi - lo > 2 * half * 0.8) PL.sy = H * 0.8 / (hi - lo);
+  return PL;
+}
+function plotImageFor(srcs) {
+  const fns = srcs.map((s, i) => { try { return { src: s, fn: compileExpr(s), color: PL_COLORS[i % PL_COLORS.length] }; } catch (e) { return null; } }).filter(Boolean);
+  if (!fns.length) return null;
+  const W = 1200, H = 900, v = computeFit(fns, W, H), c = document.createElement('canvas'); c.width = W; c.height = H;
+  drawPlot(c.getContext('2d'), W, H, { ...v, k: 1.6, fns, legend: true });
+  return c.toDataURL('image/png');
 }
 function buildPlot() {
   const el = document.createElement('div'); el.className = 'panel'; el.id = 'pplot';
   el.innerHTML = `<div class="ph"><button class="hb" data-close aria-label="Voltar"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><b>Gráficos</b><button class="btn pri" id="pl-ins" style="margin-right:6px">Inserir no PDF</button></div>
-   <div class="plwrap"><div class="plside"><div id="pl-fns" class="plfns"></div>${keyRow()}<div id="pl-pts" class="plpts"></div></div>
+   <div class="plwrap"><div class="plside"><div id="pl-fns" class="plfns"></div><div id="pl-sugg" class="plsugg"></div>${keyRow()}<div id="pl-pts" class="plpts"></div></div>
    <div class="plcv"><canvas id="pl-cv"></canvas><div class="plz"><button class="hb" data-z="in" aria-label="Aproximar">${ico('zin')}</button><button class="hb" data-z="out" aria-label="Afastar">${ico('zout')}</button><button class="hb" data-z="fit" aria-label="Centralizar">${ico('home')}</button></div></div></div>`;
   document.body.appendChild(el);
   PL.el = el; PL.cv = $('#pl-cv', el);
   el.querySelector('[data-close]').onclick = () => closePanel('pplot');
-  el.addEventListener('input', e => { const i = e.target.closest('[data-fn]'); if (!i) return; setFn(+i.dataset.fn, i.value); i.parentElement.classList.toggle('err', !!PL.fns[+i.dataset.fn].err); PL.trace = null; plotSchedule(); });
+  el.addEventListener('input', e => { const i = e.target.closest('[data-fn]'); if (!i) return; PL.fns[+i.dataset.fn].isDefault = false; setFn(+i.dataset.fn, i.value); i.parentElement.classList.toggle('err', !!PL.fns[+i.dataset.fn].err); PL.trace = null; plotSchedule(); });
   el.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.sg) { const [gi, ii] = b.dataset.sg.split(':').map(Number); toggleSugg(SUGG.list[gi].items[ii].src); return; }
+    if (b.dataset.sga != null) { const g = SUGG.list[+b.dataset.sga]; if (g.items.every(it => isPlotted(it.src))) g.items.forEach(it => removeFnBySrc(it.src)); else addPlotFns(g.items.map(it => it.src)); renderFns(); renderSugg(); if (PL.needFit) fitView(); PL.trace = null; plotSchedule(); return; }
+    if (b.dataset.sgclear != null) { SUGG.list = []; saveSugg(); renderSugg(); return; }
+    if (b.id === 'pl-clear') { PL.fns = []; addFn(''); renderFns(); renderSugg(); PL.trace = null; plotSchedule(); return; }
     if (b.id === 'pl-add') { addFn(''); renderFns(); const ins = el.querySelectorAll('[data-fn]'); ins[ins.length - 1].focus(); }
-    else if (b.dataset.del != null) { PL.fns.splice(+b.dataset.del, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]); if (!PL.fns.length) addFn(''); renderFns(); PL.trace = null; plotSchedule(); }
+    else if (b.dataset.del != null) { PL.fns.splice(+b.dataset.del, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]); if (!PL.fns.length) addFn(''); renderFns(); renderSugg(); PL.trace = null; plotSchedule(); }
     else if (b.dataset.tog != null) { const f = PL.fns[+b.dataset.tog]; f.hidden = !f.hidden; b.classList.toggle('off', f.hidden); plotSchedule(); }
     else if (b.dataset.z) { if (b.dataset.z === 'fit') fitView(); else { const f = b.dataset.z === 'in' ? 1.5 : 1 / 1.5; PL.sx *= f; PL.sy *= f; } plotSchedule(); }
     else if (b.dataset.pt != null) { const p = PL.pts[+b.dataset.pt]; PL.trace = { ...p }; PL.cx = p.x; PL.cy = p.y; plotSchedule(); }
@@ -2268,10 +2397,12 @@ function plotTrace(cxp, cyp) {
 }
 function openPlot(exprs) {
   if (!PL.el) buildPlot();
-  if (exprs && exprs.length) { PL.fns = []; exprs.slice(0, 6).forEach(s => addFn(s)); }
-  if (!PL.fns.length) { addFn('x^2 - 2'); }
-  renderFns(); openPanel('pplot'); PL.trace = null;
-  requestAnimationFrame(() => { fitView(); plotSchedule(); });
+  let n = 0, first = !PL.fns.length;
+  if (exprs && exprs.length) n = addPlotFns(exprs);
+  if (!PL.fns.length) addFn('x^2 - 2', true);
+  renderFns(); renderSugg(); openPanel('pplot'); PL.trace = null;
+  requestAnimationFrame(() => { if (first || PL.needFit) fitView(); PL.needFit = false; plotSchedule(); });
+  return n;
 }
 async function plotInsert() {
   if (!S.doc) { toast('Abra ou crie um PDF primeiro.'); return; }

@@ -1458,14 +1458,48 @@ function openMathDialog(pi, pt, obj) {
     <div class="mprev" id="mprev">Carregando o editor de fórmulas…</div>
     <div id="merr"></div>
     <textarea class="mtex" id="mtex" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Ex.: x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}">${esc(obj ? obj.latex : '')}</textarea>
+    <div class="massist" id="massist"></div>
     <div class="lbl" style="margin-top:8px">Modelos</div><div class="mrow">${btns(MT_TPL, 'tp')}</div>
     <div class="lbl">Símbolos</div><div class="mrow">${btns(MT_SYM, 'sy')}</div>
     <div class="lbl">Exemplos</div><div class="mrow">${btns(MT_EX, 'ex')}</div>
     <div class="row" id="mcol">${PEN_COLORS.slice(0, 9).map(c => `<button class="sw${c === color ? ' on' : ''}" data-c="${c}" style="background:${c}" aria-label="cor"></button>`).join('')}</div>
     <div class="row" id="msz"><span class="lbl" style="align-self:center">Tamanho</span>${[20, 32, 44, 60].map(z => `<button class="chip${z === size ? ' on' : ''}" data-z="${z}">${z}</button>`).join('')}</div>
     <div class="acts">${obj ? '<button class="btn danger" data-r="del">Excluir</button>' : ''}<button class="btn" data-r="x">Cancelar</button><button class="btn pri" id="mok">${obj ? 'Salvar' : 'Inserir'}</button></div>`, (m, close) => {
-    const ta = $('#mtex', m), prev = $('#mprev', m), errEl = $('#merr', m);
-    let tmr = 0, seq = 0;
+    const ta = $('#mtex', m), prev = $('#mprev', m), errEl = $('#merr', m), as = $('#massist', m);
+    let tmr = 0, seq = 0, aseq = 0, atmr = 0, lastAsk = '';
+    // ---- assistente: calcula resultado/passos/gráfico da fórmula digitada
+    const assistIdle = () => { as.innerHTML = ta.value.trim() ? `<button class="chip" id="mcalc">${ico('math')} Calcular resultado, passos e gráfico</button>` : ''; };
+    const runAssist = async () => {
+      const latex = ta.value.trim(); if (!latex || latex === lastAsk) return;
+      lastAsk = latex; const my = ++aseq;
+      as.innerHTML = `<div class="svst" style="display:flex;margin:0"><span class="spn"></span><span>${SOLV.ready ? 'Calculando…' : 'Carregando o resolvedor… (só demora na primeira vez)'}</span></div>`;
+      const r = await solveReq({ kind: 'latex', latex });
+      if (my !== aseq) return;
+      if (!r.ok) { as.innerHTML = `<div class="lbl" style="padding:4px 0">${esc(r.error || 'Não deu para calcular esta fórmula.')}</div>`; if (r.fatal) lastAsk = ''; return; }
+      addSuggestions(latex, r.kind, r.plots || []);
+      const srcs = (r.plots || []).map(p => p.src).filter(plottable);
+      as.innerHTML = `<div class="lbl">Sugestão · ${esc(KN_ALL[r.kind] || 'Resultado')} · ${r.steps.length} passos</div><div class="mx mxa"></div>
+        <div class="acts2">
+          <button class="chip" data-mi="ans">${ico('check')} Inserir com a resposta</button>
+          <button class="chip" data-mi="steps">${ico('math')} Inserir com passo a passo</button>
+          ${srcs.length ? `<button class="chip" data-mi="plot">${ico('plot')} Inserir com o gráfico</button><button class="chip" data-mi="openplot">${ico('plot')} Abrir no gráfico</button>` : ''}
+        </div>`;
+      renderTex(r.answer, $('.mxa', as));
+      as._r = r; as._srcs = srcs;
+    };
+    const scheduleAssist = () => { clearTimeout(atmr); if (!ta.value.trim()) { as.innerHTML = ''; lastAsk = ''; return; } if (SOLV.ready) atmr = setTimeout(runAssist, 900); else if (ta.value.trim() !== lastAsk) assistIdle(); };
+    const commitFormula = async () => {
+      const latex = ta.value.trim(); if (!latex) { ta.focus(); return null; }
+      const r = await texToSvg(latex, color, size);
+      if (r.err || !r.src) { errEl.textContent = 'Corrija a fórmula antes de inserir: ' + (r.err || 'erro'); return null; }
+      st.color = color; st.size = size; saveSet();
+      const base = { type: 'math', latex, color, size, src: r.src, iid: uid(), w: r.w, h: r.h };
+      let o;
+      if (obj) { o = { ...obj, ...base }; pushHistory(); replaceObj(pi, obj, o); afterChange(pi); }
+      else { o = { id: uid(), ...base, x: pt.x - r.w / 2, y: pt.y - r.h / 2 }; addObj(pi, o); }
+      S.sel = { page: pi, id: o.id };
+      return o;
+    };
     const update = async () => {
       const my = ++seq, latex = ta.value;
       try {
@@ -1476,25 +1510,28 @@ function openMathDialog(pi, pt, obj) {
         if (r.src) { prev.innerHTML = ''; const im = new Image(); im.src = r.src; im.alt = 'prévia'; im.style.height = Math.max(24, Math.min(200, r.h * 1.4)) + 'px'; prev.appendChild(im); }
       } catch (e) { prev.textContent = 'Não consegui carregar o editor de fórmulas.'; }
     };
-    ta.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(update, 220); });
-    update(); setTimeout(() => ta.focus(), 80);
+    ta.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(update, 220); scheduleAssist(); });
+    update(); scheduleAssist(); setTimeout(() => ta.focus(), 80);
     m.addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b) return;
+      if (b.id === 'mcalc') { runAssist(); return; }
+      if (b.dataset.mi) {
+        const r = as._r, srcs = as._srcs || [], kind = b.dataset.mi;
+        const o = await commitFormula(); if (!o) return;
+        close('ok');
+        if (kind === 'ans') await insertMathLatex(r.answer, Math.max(16, size * 0.85), color);
+        else if (kind === 'steps') await insertMathLatex(stepsLatex(r), 16);
+        else if (kind === 'plot') { const src = plotImageFor(srcs); if (src) placeImageSrc(src, await loadImage(src)); }
+        else if (kind === 'openplot') { openPlot(srcs); return; }
+        toast('Inserido ao lado da fórmula. Arraste para ajustar.');
+        return;
+      }
       if (b.dataset.tp) insertTpl(ta, MT_TPL[+b.dataset.tp][1]);
       else if (b.dataset.sy) insertTpl(ta, MT_SYM[+b.dataset.sy][1]);
       else if (b.dataset.ex) { ta.value = MT_EX[+b.dataset.ex][1]; ta.dispatchEvent(new Event('input')); }
       else if (b.dataset.c) { color = b.dataset.c; m.querySelectorAll('#mcol .sw').forEach(x => x.classList.toggle('on', x === b)); update(); }
       else if (b.dataset.z) { size = +b.dataset.z; m.querySelectorAll('#msz .chip').forEach(x => x.classList.toggle('on', x === b)); update(); }
-      else if (b.id === 'mok') {
-        const latex = ta.value.trim(); if (!latex) { ta.focus(); return; }
-        const r = await texToSvg(latex, color, size);
-        if (r.err || !r.src) { errEl.textContent = 'Corrija a fórmula antes de inserir: ' + (r.err || 'erro'); return; }
-        st.color = color; st.size = size; saveSet();
-        const base = { type: 'math', latex, color, size, src: r.src, iid: uid(), w: r.w, h: r.h };
-        if (obj) { pushHistory(); replaceObj(pi, obj, { ...obj, ...base }); afterChange(pi); }
-        else { const o = { id: uid(), ...base, x: pt.x - r.w / 2, y: pt.y - r.h / 2 }; addObj(pi, o); }
-        close('ok');
-      }
+      else if (b.id === 'mok') { const o = await commitFormula(); if (o) close('ok'); }
     });
   }).then(r => { if (r === 'del' && obj) removeObj(pi, obj); });
 }

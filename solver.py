@@ -38,6 +38,8 @@ def prep(s):
 
 
 def P(s, evaluate=True):
+    if isinstance(s, Basic):
+        return s
     s = prep(s)
     if not s:
         raise Falha('Expressão vazia.')
@@ -65,6 +67,8 @@ def txt(e):
 def pstr(e):
     try:
         e = sympify(e)
+        if isinstance(e, Symbol):
+            return None
         fs = e.free_symbols
         if len(fs) > 1 or e.has(Integral, Derivative, Function('y')):
             return None
@@ -116,12 +120,17 @@ def approx(v):
 # ---------------------------------------------------------------- Equações
 def solve_equation(text, var=None, out=None):
     out = out or Out()
-    if text.count('=') != 1:
-        raise Falha('Uma equação precisa de um sinal de igual (=).')
-    ls, rs = text.split('=')
-    lhs, rhs = P(ls), P(rs)
+    if isinstance(text, Basic):
+        lhs, rhs = text.lhs, text.rhs
+        show = L(lhs) + ' = ' + L(rhs)
+    else:
+        if text.count('=') != 1:
+            raise Falha('Uma equação precisa de um sinal de igual (=).')
+        ls, rs = text.split('=')
+        lhs, rhs = P(ls), P(rs)
+        show = L(P(ls, False)) + ' = ' + L(P(rs, False))
     v = pick_var(lhs - rhs, var)
-    out.add('Equação a resolver (incógnita %s):' % v, L(P(ls, False)) + ' = ' + L(P(rs, False)))
+    out.add('Equação a resolver (incógnita %s):' % v, show)
     e = lhs - rhs
     num, den = fraction(together(e))
     restr = []
@@ -139,9 +148,9 @@ def solve_equation(text, var=None, out=None):
         if d <= 0:
             if simplify(ex) == 0:
                 out.add('Os dois lados são sempre iguais: a igualdade vale para qualquer valor de %s.' % v)
-                return out, r'S = \mathbb{R}', 'qualquer número real', [pstr(lhs), pstr(rhs)]
+                return out, r'S = \mathbb{R}', 'qualquer número real', [(pstr(lhs), 'lado esquerdo'), (pstr(rhs), 'lado direito')]
             out.add('Sobrou uma igualdade falsa, então não há solução.', L(ex) + r' = 0')
-            return out, r'S = \varnothing', 'sem solução', [pstr(lhs), pstr(rhs)]
+            return out, r'S = \varnothing', 'sem solução', [(pstr(lhs), 'lado esquerdo'), (pstr(rhs), 'lado direito')]
         if rhs != 0 or e != lhs:
             out.add('Passando todos os termos para o lado esquerdo e simplificando:', L(ex) + ' = 0')
         if d == 1:
@@ -203,7 +212,7 @@ def solve_equation(text, var=None, out=None):
             out.add('Resolvendo a equação (isolando %s com as funções inversas):' % v)
         elif ss is not None and not isinstance(ss, ConditionSet):
             out.add('Resolvendo nos números reais:', L(v) + r' \in ' + L(ss))
-            return out, L(v) + r' \in ' + L(ss), txt(ss), [pstr(lhs), pstr(rhs)]
+            return out, L(v) + r' \in ' + L(ss), txt(ss), [(pstr(lhs), 'lado esquerdo'), (pstr(rhs), 'lado direito')]
         else:
             fn = lambdify(v, e, 'mpmath')
             found = []
@@ -233,12 +242,12 @@ def solve_equation(text, var=None, out=None):
         a = approx(s)
         if a and len(sols) <= 4:
             out.add('Valor aproximado:', L(v) + r' \approx ' + a, 1)
-    return out, fmt_set(sols, v), '; '.join(txt(s) for s in sols) if sols else 'sem solução', [pstr(lhs), pstr(rhs)]
+    return out, fmt_set(sols, v), '; '.join(txt(s) for s in sols) if sols else 'sem solução', [(pstr(lhs), 'lado esquerdo'), (pstr(rhs), 'lado direito')]
 
 
 def solve_inequality(text, var=None):
     out = Out()
-    rel = P(text)
+    rel = text if isinstance(text, Basic) else P(text)
     if not isinstance(rel, Relational):
         raise Falha('Não reconheci a inequação.')
     v = pick_var(rel.lhs - rel.rhs, var)
@@ -254,7 +263,7 @@ def solve_inequality(text, var=None):
         pass
     sol = solve_univariate_inequality(rel, v, relational=False)
     out.add('Estudando o sinal, o conjunto solução é:', L(v) + r' \in ' + L(sol))
-    return out, L(v) + r' \in ' + L(sol), txt(sol), [pstr(f)]
+    return out, L(v) + r' \in ' + L(sol), txt(sol), [(pstr(f), 'f(x)')]
 
 
 def solve_system(text):
@@ -269,6 +278,14 @@ def solve_system(text):
     vs = sorted(set().union(*[e.free_symbols for e in eqs]), key=lambda s: s.name)
     out.add('Sistema com %d equações e incógnitas %s:' % (len(eqs), ', '.join(str(v) for v in vs)),
             r'\begin{cases}' + r'\\ '.join(L(e.lhs) + ' = ' + L(e.rhs) for e in eqs) + r'\end{cases}')
+    plots = []
+    if [v.name for v in vs] == ['x', 'y']:
+        for n, e in enumerate(eqs, 1):
+            try:
+                for k, br in enumerate(solve(e, y)):
+                    plots.append((pstr(br), 'equação %d' % n + (' (ramo %d)' % (k + 1) if k else '')))
+            except Exception:
+                pass
     try:
         A, bvec = linear_eq_to_matrix([e.lhs - e.rhs for e in eqs], vs)
         linear = True
@@ -282,14 +299,14 @@ def solve_system(text):
         sol = linsolve((A, bvec), vs)
         if sol == S.EmptySet:
             out.add('Aparece uma linha 0 = (número diferente de zero): o sistema é impossível.')
-            return out, r'S = \varnothing', 'sistema impossível', []
+            return out, r'S = \varnothing', 'sistema impossível', plots
         s = list(sol)[0]
         free = [v for v, val in zip(vs, s) if val == v or (val.free_symbols & set(vs))]
         if free:
             out.add('Há infinitas soluções (sistema possível e indeterminado):')
         res = r',\quad '.join(L(v) + ' = ' + L(val) for v, val in zip(vs, s))
         out.add('Lendo a solução:', res)
-        return out, res, '; '.join('%s = %s' % (v, txt(val)) for v, val in zip(vs, s)), []
+        return out, res, '; '.join('%s = %s' % (v, txt(val)) for v, val in zip(vs, s)), plots
     sols = solve(eqs, vs, dict=True)
     if not sols:
         raise Falha('Não encontrei solução para este sistema.')
@@ -299,7 +316,7 @@ def solve_system(text):
         parts.append(r'\left(' + ',\\ '.join(L(d.get(v, v)) for v in vs) + r'\right)')
     res = '(' + ', '.join(str(v) for v in vs) + r') \in \left\{' + ',\\ '.join(parts) + r'\right\}'
     out.add('', res)
-    return out, res, '; '.join(str(d) for d in sols), []
+    return out, res, '; '.join(str(d) for d in sols), plots
 
 
 # ---------------------------------------------------------------- Simplificar
@@ -308,6 +325,10 @@ def simplify_expr(text, mode='auto'):
     e0 = P(text, False)
     e = P(text)
     out.add('Expressão:', L(e0))
+    if e.has(Sum, Product):
+        ed = e.doit()
+        out.add('Calculando a soma/produto:', L(e0) + ' = ' + L(ed))
+        e = simplify(ed)
     if not e.free_symbols:
         ex = nsimplify(simplify(e)) if not e.has(Float) else simplify(e)
         out.add('Calculando o valor exato:', L(e0) + ' = ' + L(ex))
@@ -334,7 +355,7 @@ def simplify_expr(text, mode='auto'):
                 out.add('Simplificando:', L(ss))
             res = ss
     out.add('Resultado:', L(res))
-    return out, L(res), txt(res), [pstr(e)]
+    return out, L(res), txt(res), [(pstr(e), 'expressão'), (pstr(res), 'resultado') if res != e else (None, '')]
 
 
 # ---------------------------------------------------------------- Derivadas
@@ -450,7 +471,7 @@ def solve_derivative(text, var=None, order=1):
         cur = simplify(diff(cur, v))
         out.add('Derivando de novo (derivada de ordem %d):' % k, 'f^{(%d)}(%s) = %s' % (k, L(v), L(cur)))
     lab = "f'" if order == 1 else ("f''" if order == 2 else 'f^{(%d)}' % order)
-    return out, '%s(%s) = %s' % (lab, L(v), L(cur)), txt(cur), [pstr(f), pstr(cur)]
+    return out, '%s(%s) = %s' % (lab, L(v), L(cur)), txt(cur), [(pstr(f), 'f(x)'), (pstr(cur), 'derivada' if order == 1 else 'derivada de ordem %d' % order)]
 
 
 # ---------------------------------------------------------------- Integrais
@@ -541,8 +562,8 @@ def irule(rule, out, lvl):
 
 def solve_integral(text, var=None, a=None, b=None):
     out = Out()
-    s = text.strip()
-    m = re.search(r'\s*d([a-z])\s*$', s)
+    s = text if isinstance(text, Basic) else text.strip()
+    m = None if isinstance(s, Basic) else re.search(r'\s*d([a-z])\s*$', s)
     if m and not var:
         var = m.group(1)
         s = s[:m.start()]
@@ -553,7 +574,8 @@ def solve_integral(text, var=None, a=None, b=None):
     v = pick_var(f, var)
     definite = a not in (None, '') and b not in (None, '')
     if definite:
-        A, B = P(str(a)), P(str(b))
+        A = a if isinstance(a, Basic) else P(str(a))
+        B = b if isinstance(b, Basic) else P(str(b))
         out.add('Integral definida:', r'\int_{%s}^{%s} %s\, d%s' % (L(A), L(B), L(f0), L(v)))
         out.add('Primeiro achamos uma primitiva F(%s):' % v)
     else:
@@ -580,7 +602,7 @@ def solve_integral(text, var=None, a=None, b=None):
             F = Fs
     if not definite:
         out.add('Somando a constante de integração C:', r'\int %s\, d%s = %s + C' % (L(f0), L(v), L(F)))
-        return out, L(F) + ' + C', txt(F) + ' + C', [pstr(f), pstr(F)]
+        return out, L(F) + ' + C', txt(F) + ' + C', [(pstr(f), 'f(x)'), (pstr(F), 'primitiva F(x)')]
     if F is not None and A.is_finite and B.is_finite:
         FA, FB = simplify(F.subs(v, A)), simplify(F.subs(v, B))
         val = simplify(FB - FA)
@@ -595,11 +617,13 @@ def solve_integral(text, var=None, a=None, b=None):
     ap = approx(val)
     if ap:
         out.add('Valor aproximado:', r'\approx ' + ap)
-    return out, L(val), txt(val), [pstr(f)]
+    return out, L(val), txt(val), [(pstr(f), 'f(x)')]
 
 
 # ---------------------------------------------------------------- Limites
 def parse_point(p):
+    if isinstance(p, Basic):
+        return p, ('-' if p == oo else '+' if p == -oo else '+-')
     p = str(p).strip().replace(' ', '')
     d = '+-'
     if p.endswith('+') and len(p) > 1:
@@ -662,7 +686,7 @@ def solve_limit(text, var=None, point='0'):
             out.add('Laterais:', r'\lim_{%s \to %s^-} = %s,\qquad \lim_{%s \to %s^+} = %s' % (L(v), L(a), L(lm), L(v), L(a), L(lp)))
             if d == '+-' and lm != lp:
                 out.add('Os limites laterais são diferentes, então o limite não existe.')
-                return out, r'\nexists', 'não existe', [pstr(f)]
+                return out, r'\nexists', 'não existe', [(pstr(f), 'f(x)')]
             done = True
             break
         break
@@ -670,9 +694,9 @@ def solve_limit(text, var=None, point='0'):
         out.add('Calculando o limite (formas notáveis / comportamento assintótico):', LIM + ' ' + L(f) + ' = ' + L(ref))
     if ref in (zoo, nan) or isinstance(ref, AccumBounds):
         out.add('O limite não existe (a função não se aproxima de um único valor).')
-        return out, r'\nexists', 'não existe', [pstr(f)]
+        return out, r'\nexists', 'não existe', [(pstr(f), 'f(x)')]
     out.add('Resultado:', LIM + ' ' + L(f0) + ' = ' + L(ref))
-    return out, L(ref), txt(ref), [pstr(f)]
+    return out, L(ref), txt(ref), [(pstr(f), 'f(x)')]
 
 
 # ---------------------------------------------------------------- EDOs
@@ -798,7 +822,11 @@ def solve_ode(text, ics_text=''):
         sol = dsolve(eq, yf, ics=ics)
         sols = sol if isinstance(sol, list) else [sol]
         out.add('Solução particular:', r',\quad '.join('y = ' + L(s_.rhs) for s_ in sols))
-        plots = [pstr(s_.rhs) for s_ in sols]
+        plots = [(pstr(s_.rhs), 'solução particular') for s_ in sols]
+    if not ics:
+        for s_ in sols:
+            cs = {c: 1 for c in s_.rhs.free_symbols if c.name.startswith('C')}
+            plots.append((pstr(s_.rhs.subs(cs)), 'solução com constantes = 1'))
     res = r',\quad '.join('y = ' + L(s_.rhs) for s_ in sols)
     return out, res, '; '.join('y = ' + txt(s_.rhs) for s_ in sols), plots
 
@@ -831,6 +859,87 @@ def auto(text):
     return 'simplify', simplify_expr(t)
 
 
+def from_latex(tex):
+    try:
+        from sympy.parsing.latex import parse_latex
+    except Exception:
+        raise Falha('Leitor de LaTeX indisponível.')
+    t = re.sub(r'\\log(?!_)', r'\\log_{10}', tex)
+    t = t.replace('\\dfrac', '\\frac').replace('\\tfrac', '\\frac').replace('\\,', ' ').replace('\\;', ' ').replace('\\!', '')
+    t = re.sub(r'\\(sen|tg)\b', lambda m: '\\sin' if m.group(1) == 'sen' else '\\tan', t)
+    if '\\pm' in t:
+        raise Falha('A fórmula tem ± (duas expressões); escreva só uma delas para calcular.')
+    try:
+        e = parse_latex(t)
+    except Exception:
+        raise Falha('Não consegui interpretar esta fórmula para calcular.')
+    return e.subs({Symbol('e'): E, Symbol('pi'): pi})
+
+
+def formula_function(e):
+    out = Out()
+    y_, rhs = e.lhs, e.rhs
+    fs = list(rhs.free_symbols)
+    out.add('Fórmula:', L(y_) + ' = ' + L(rhs))
+    r2 = simplify(rhs)
+    if not fs:
+        val = r2
+        out.add('Calculando o valor:', L(y_) + ' = ' + L(val))
+        ap = approx(val)
+        if ap:
+            out.add('Valor aproximado:', L(y_) + r' \approx ' + ap)
+        return out, L(y_) + ' = ' + L(val), '%s = %s' % (y_, txt(val)), []
+    v = fs[0]
+    out.add('A fórmula define %s em função de %s:' % (y_, v), L(y_) + '(' + L(v) + ') = ' + L(r2))
+    if r2 != rhs:
+        out.add('Simplificando:', L(y_) + ' = ' + L(r2))
+    try:
+        d = simplify(diff(r2, v))
+        out.add('Taxa de variação (derivada) de %s em relação a %s:' % (y_, v), r'\frac{d%s}{d%s} = %s' % (L(y_), L(v), L(d)))
+    except Exception:
+        pass
+    try:
+        z = [q for q in solve(r2, v) if q.is_real]
+        if z and len(z) <= 6:
+            out.add('Onde %s = 0:' % y_, r',\ '.join(L(v) + ' = ' + L(q) for q in z))
+    except Exception:
+        pass
+    return out, L(y_) + ' = ' + L(r2), '%s = %s' % (y_, txt(r2)), [(pstr(r2), '%s(%s)' % (y_, v))]
+
+
+def solve_latex(tex):
+    e = from_latex(tex)
+    if isinstance(e, Integral):
+        lim = e.limits[0]
+        if len(lim) == 3:
+            return 'integral', solve_integral(e.function, str(lim[0]), lim[1], lim[2])
+        return 'integral', solve_integral(e.function, str(lim[0]))
+    if isinstance(e, Limit):
+        f, v, a, d = e.args
+        d = str(d)
+        return 'limit', solve_limit(f, str(v), a if d == '+-' else str(a) + d)
+    if isinstance(e, Derivative):
+        v, n = e.variable_count[0]
+        return 'derivative', solve_derivative(e.expr, str(v), int(n))
+    if isinstance(e, Equality) and isinstance(e.lhs, Symbol) and e.lhs not in e.rhs.free_symbols and len(e.rhs.free_symbols) <= 1:
+        return 'function', formula_function(e)
+    if isinstance(e, Equality):
+        return 'equation', solve_equation(e)
+    if isinstance(e, Relational):
+        return 'inequality', solve_inequality(e)
+    return 'simplify', simplify_expr(e)
+
+
+def plot_list(plots):
+    out, seen = [], set()
+    for p in plots:
+        src, lab = (p, '') if isinstance(p, str) or p is None else p
+        if src and src != '0' and src not in seen:
+            seen.add(src)
+            out.append({'src': src, 'label': lab})
+    return out
+
+
 def run(req_json):
     req = json.loads(req_json)
     k = req.get('kind', 'auto')
@@ -838,6 +947,8 @@ def run(req_json):
     try:
         if k == 'auto':
             k, res = auto(tx)
+        elif k == 'latex':
+            k, res = solve_latex(req.get('latex', ''))
         elif k == 'equation':
             res = solve_inequality(tx, req.get('var') or None) if re.search(r'<|>|≤|≥', tx) else solve_equation(tx, req.get('var') or None)
         elif k == 'system':
@@ -856,7 +967,7 @@ def run(req_json):
             raise Falha('Tipo desconhecido.')
         out, ans_tex, ans_txt, plots = res
         return json.dumps({'ok': True, 'kind': k, 'steps': out.steps, 'answer': ans_tex, 'text': ans_txt,
-                           'plots': [p for p in plots if p and p != '0']})
+                           'plots': plot_list(plots)})
     except Falha as e:
         return json.dumps({'ok': False, 'error': str(e)})
     except Exception as e:

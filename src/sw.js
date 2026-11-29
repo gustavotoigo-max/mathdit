@@ -1,5 +1,5 @@
 // PDF Notas — service worker (funciona offline e recebe PDFs pelo "Compartilhar")
-const VERSION = 'pdfnotas-v3';
+const VERSION = 'pdfnotas-v4';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 
 self.addEventListener('install', e => {

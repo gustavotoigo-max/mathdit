@@ -31,20 +31,43 @@ function visibleCenter(pi) {
   const p = S.doc.pages[pi], vr = V.getBoundingClientRect(), pr = p.el.getBoundingClientRect();
   return { x: p.w / 2, y: clamp(((vr.top + vr.height / 2) - pr.top) / S.zoom, 0, p.h) };
 }
+function nearPos(p, b, w, h, prefer) {
+  const gap = 12, cy = clamp(b.y + b.h / 2 - h / 2, 4, Math.max(4, p.h - h)), cx = clamp(b.x, 4, Math.max(4, p.w - w));
+  const below = () => b.y + b.h + gap + h <= p.h ? { x: cx, y: b.y + b.h + gap } : null;
+  const above = () => b.y - gap - h >= 0 ? { x: cx, y: b.y - gap - h } : null;
+  const right = () => b.x + b.w + gap + w <= p.w ? { x: b.x + b.w + gap, y: cy } : null;
+  const left = () => b.x - gap - w >= 0 ? { x: b.x - gap - w, y: cy } : null;
+  for (const f of (prefer === 'below' ? [below, right, above, left] : [right, left, below, above])) { const r = f(); if (r) return r; }
+  return { x: cx, y: clamp(b.y + b.h + gap, 4, Math.max(4, p.h - h)) }; // sem espaço: sobrepõe (dá para mover depois)
+}
 async function insertMathLatex(latex, size, color) {
   if (!S.doc) { toast('Abra ou crie um PDF primeiro.'); return false; }
   const r = await texToSvg(latex, color || '#111111', size || 28);
   if (r.err || !r.src) { toast('Não consegui montar a fórmula.'); return false; }
-  const pi = currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
+  const so = selObj(), near = so && ['math', 'text', 'image', 'tag'].includes(so.type) ? { pi: S.sel.page, b: bbox(so) } : null;
+  const pi = near ? near.pi : currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
   let w = r.w, h = r.h; const k = Math.min(1, (p.w * 0.9) / w); w *= k; h *= k;
-  const o = { id: uid(), type: 'math', latex, color: color || '#111111', size: (size || 28) * k, src: r.src, iid: uid(), w, h, x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)) };
+  const pos = near ? nearPos(p, near.b, w, h, 'below') : { x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)) };
+  const o = { id: uid(), type: 'math', latex, color: color || '#111111', size: (size || 28) * k, src: r.src, iid: uid(), w, h, x: pos.x, y: pos.y };
   addObj(pi, o); S.sel = { page: pi, id: o.id }; setTool('select');
   return true;
 }
 function placeImageSrc(src, im) {
-  const pi = currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
-  let w = im.naturalWidth, h = im.naturalHeight; const k = Math.min(1, p.w * 0.8 / w, p.h * 0.6 / h); w *= k; h *= k;
-  const o = { id: uid(), type: 'image', iid: uid(), src, x: (p.w - w) / 2, y: clamp(c.y - h / 2, 4, Math.max(4, p.h - h)), w, h };
+  // se houver uma equação/texto selecionado, o gráfico vai ao lado dela (pode sobrepor outras anotações)
+  const so = selObj(), near = so && ['math', 'text', 'image', 'tag'].includes(so.type) ? { pi: S.sel.page, b: bbox(so) } : null;
+  const pi = near ? near.pi : currentPage(), p = S.doc.pages[pi], c = visibleCenter(pi);
+  let w = im.naturalWidth, h = im.naturalHeight; const k = Math.min(1, p.w * (near ? 0.5 : 0.8) / w, p.h * 0.45 / h); w *= k; h *= k;
+  let x = (p.w - w) / 2, y = clamp(c.y - h / 2, 4, Math.max(4, p.h - h));
+  if (near) {
+    const b = near.b, gap = 12, aR = p.w - (b.x + b.w) - gap - 6, aL = b.x - gap - 6, side = Math.max(aR, aL);
+    const fitSide = side >= w || side >= 170;
+    if (fitSide) {
+      if (side < w) { const r = side / w; w *= r; h *= r; }
+      x = aR >= aL ? b.x + b.w + gap : b.x - gap - w;
+      y = clamp(b.y + b.h / 2 - h / 2, 4, Math.max(4, p.h - h));
+    } else ({ x, y } = nearPos(p, b, w, h, 'below'));
+  }
+  const o = { id: uid(), type: 'image', iid: uid(), src, x, y, w, h };
   imgCache.set(o.iid, im); addObj(pi, o); S.sel = { page: pi, id: o.id }; setTool('select');
 }
 
@@ -153,6 +176,7 @@ async function svSolve() {
   $('#sv-go').disabled = false; svStatus('');
   if (!r.ok) { out.innerHTML = `<div class="sverr">${esc(r.error || 'Não consegui resolver.')}</div>`; return; }
   SV.last = r;
+  addSuggestions(text, r.kind, r.plots || []);
   const KN = Object.fromEntries(SV_KINDS); KN.inequality = 'Inequação';
   out.innerHTML = `<div class="lbl" style="margin:14px 0 6px">${SV.kind === 'auto' ? 'Detectado: ' + esc(KN[r.kind] || r.kind) + ' · ' : ''}${r.steps.length} passos</div>`;
   let n = 0;
@@ -180,7 +204,7 @@ async function svSolve() {
     else if (a === 'latex') toast(await copyText(r.answer) ? 'LaTeX copiado.' : 'Não consegui copiar aqui.');
     else if (a === 'ins') { if (await insertMathLatex(r.answer, 28)) { closePanel('psolve'); toast('Resposta inserida. Arraste para posicionar.'); } }
     else if (a === 'insall') { if (await insertMathLatex(stepsLatex(r), 16)) { closePanel('psolve'); toast('Resolução inserida. Puxe os cantos para ajustar o tamanho.'); } }
-    else if (a === 'plot') openPlot(r.plots);
+    else if (a === 'plot') { const n = openPlot(r.plots.map(p => p.src)); if (n) toast(n + (n > 1 ? ' funções adicionadas' : ' função adicionada') + ' ao gráfico (sobreposto às que já estavam).'); }
   });
   setTimeout(() => out.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
 }
@@ -203,6 +227,40 @@ function openSolver(prefill) {
 }
 
 /* ---------------- Gráficos ---------------- */
+const KN_ALL = Object.assign(Object.fromEntries(SV_KINDS), { inequality: 'Inequação', function: 'Fórmula (função)', auto: '' });
+const SUGG = { list: [] };
+try { SUGG.list = JSON.parse(localStorage.getItem('pdfnotas.sugg') || '[]') || []; } catch (e) { SUGG.list = []; }
+function saveSugg() { try { localStorage.setItem('pdfnotas.sugg', JSON.stringify(SUGG.list.slice(0, 12))); } catch (e) { } }
+const normSrc = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+function plottable(src) {
+  try { const f = compileExpr(src); let ok = 0; for (let x = -9.7; x <= 10; x += 0.53) { const v = f(x); if (isFinite(v)) ok++; } return ok >= 4; } catch (e) { return false; }
+}
+function addSuggestions(problem, kind, plots) {
+  const items = (plots || []).filter(p => p && p.src && plottable(p.src)).map(p => ({ src: p.src, label: p.label || 'f(x)' }));
+  if (items.length === 1 && items[0].label === 'lado esquerdo') items[0].label = 'f(x)';
+  if (!items.length) return;
+  SUGG.list = SUGG.list.filter(g => g.problem !== problem);
+  SUGG.list.unshift({ problem, kind, items, t: Date.now() });
+  SUGG.list = SUGG.list.slice(0, 12); saveSugg(); renderSugg();
+}
+const isPlotted = src => PL.fns.some(f => normSrc(f.src) === normSrc(src));
+const shortSrc = s => s.length > 34 ? s.slice(0, 32) + '…' : s;
+function renderSugg() {
+  const el = $('#pl-sugg'); if (!el) return;
+  if (!SUGG.list.length) { el.innerHTML = '<span class="lbl">As funções das contas que você resolver em "Resolver passo a passo" aparecem aqui como sugestões.</span>'; return; }
+  el.innerHTML = `<div class="sgh"><span class="lbl">Sugestões das suas resoluções · toque para sobrepor no gráfico</span><button class="lnk" data-sgclear>Limpar</button></div>`
+    + SUGG.list.slice(0, 6).map((g, gi) => `<div class="sgg"><div class="sgp">${esc(KN_ALL[g.kind] || '')}${KN_ALL[g.kind] ? ' · ' : ''}<span class="mono">${esc(g.problem.replace(/\n/g, ' ; '))}</span></div>
+      <div class="mrow">${g.items.length > 1 ? `<button class="chip" data-sga="${gi}">${g.items.every(it => isPlotted(it.src)) ? 'Tirar todas' : 'Sobrepor todas'}</button>` : ''}${g.items.map((it, ii) => `<button class="chip sgc${isPlotted(it.src) ? ' on' : ''}" data-sg="${gi}:${ii}">${isPlotted(it.src) ? '✓' : '+'} ${esc(it.label)}: <span class="mono">${esc(shortSrc(it.src))}</span></button>`).join('')}</div></div>`).join('');
+}
+function removeFnBySrc(src) {
+  const k = PL.fns.findIndex(f => normSrc(f.src) === normSrc(src)); if (k < 0) return;
+  PL.fns.splice(k, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]);
+  if (!PL.fns.length) { addFn(''); }
+}
+function toggleSugg(src) {
+  if (isPlotted(src)) removeFnBySrc(src); else addPlotFns([src]);
+  renderFns(); renderSugg(); PL.trace = null; plotSchedule();
+}
 const PL_COLORS = ['#e53935', '#1e88e5', '#43a047', '#8e24aa', '#fb8c00', '#00897b', '#6d4c41'];
 const PL = { fns: [], cx: 0, cy: 0, sx: 40, sy: 40, trace: null, pts: [], el: null, cv: null };
 const MF = {
@@ -371,37 +429,60 @@ function computePoints() {
 }
 function renderFns() {
   $('#pl-fns').innerHTML = PL.fns.map((f, n) => `<div class="plf${f.err ? ' err' : ''}"><button class="dot${f.hidden ? ' off' : ''}" data-tog="${n}" style="background:${f.color}" aria-label="mostrar/ocultar"></button><span class="lbl">f${n + 1}(x) =</span><input type="text" data-fn="${n}" value="${esc(f.src)}" placeholder="ex.: x^2 - 2" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="hb" data-del="${n}" aria-label="Remover">${ico('close')}</button></div>`).join('')
-    + `<button class="chip" id="pl-add">+ Adicionar função</button>`;
+    + `<div class="row" style="margin:4px 0"><button class="chip" id="pl-add">+ Adicionar função</button>${PL.fns.filter(f => f.src.trim()).length > 1 ? '<button class="chip" id="pl-clear">Limpar gráfico</button>' : ''}</div>`;
+}
+// adiciona funções por cima das que já estão no gráfico (não substitui); devolve quantas entraram
+function addPlotFns(srcs) {
+  const wasEmpty = !PL.fns.some(f => f.fn);
+  PL.fns = PL.fns.filter(f => f.src.trim() && !(f.isDefault && f.src === 'x^2 - 2'));
+  let n = 0;
+  for (const s of srcs) { if (!s || isPlotted(s) || PL.fns.length >= 10) continue; addFn(s); n++; }
+  if (!PL.fns.length) addFn('');
+  PL.fns.forEach((f, i) => f.color = PL_COLORS[i % PL_COLORS.length]);
+  PL.needFit = wasEmpty;
+  return n;
 }
 function setFn(n, src) { const f = PL.fns[n]; f.src = src; try { f.fn = src.trim() ? compileExpr(src) : null; f.err = false; } catch (e) { f.fn = null; f.err = !!src.trim(); } }
-function addFn(src) { const n = PL.fns.length; PL.fns.push({ src: '', color: PL_COLORS[n % PL_COLORS.length] }); setFn(n, src || ''); }
-function fitView() {
+function addFn(src, isDefault) { const n = PL.fns.length; PL.fns.push({ src: '', color: PL_COLORS[n % PL_COLORS.length], isDefault: !!isDefault }); setFn(n, src || ''); }
+function fitView() { const cv = PL.cv; Object.assign(PL, computeFit(PL.fns, cv.clientWidth || 360, cv.clientHeight || 300)); }
+function computeFit(fns, W, H) {
   // escala igual nos dois eixos (x de −10 a 10); só ajusta o eixo y se a curva ficar quase toda fora da tela
-  const cv = PL.cv, W = cv.clientWidth || 360, H = cv.clientHeight || 300;
-  PL.sx = PL.sy = W / 20; PL.cx = 0; PL.cy = 0;
+  const PL = { sx: W / 20, sy: W / 20, cx: 0, cy: 0 };
   const ys = [];
-  for (const f of PL.fns) { if (!f.fn || f.hidden) continue; for (let i = 0; i <= 400; i++) { const xv = -10 + i / 20; let yv; try { yv = f.fn(xv); } catch (e) { } if (isFinite(yv)) ys.push(yv); } }
-  if (!ys.length) return;
+  for (const f of fns) { if (!f.fn || f.hidden) continue; for (let i = 0; i <= 400; i++) { const xv = -10 + i / 20; let yv; try { yv = f.fn(xv); } catch (e) { } if (isFinite(yv)) ys.push(yv); } }
+  if (!ys.length) return PL;
   const half = H / 2 / PL.sy, inside = ys.filter(v => Math.abs(v) <= half).length;
-  if (inside / ys.length >= 0.25) return;
+  if (inside / ys.length >= 0.25) return PL;
   ys.sort((a, b) => a - b);
   const lo = ys[Math.floor(ys.length * 0.1)], hi = ys[Math.floor(ys.length * 0.9)];
   PL.cy = (lo + hi) / 2;
   if (hi - lo > 2 * half * 0.8) PL.sy = H * 0.8 / (hi - lo);
+  return PL;
+}
+function plotImageFor(srcs) {
+  const fns = srcs.map((s, i) => { try { return { src: s, fn: compileExpr(s), color: PL_COLORS[i % PL_COLORS.length] }; } catch (e) { return null; } }).filter(Boolean);
+  if (!fns.length) return null;
+  const W = 1200, H = 900, v = computeFit(fns, W, H), c = document.createElement('canvas'); c.width = W; c.height = H;
+  drawPlot(c.getContext('2d'), W, H, { ...v, k: 1.6, fns, legend: true });
+  return c.toDataURL('image/png');
 }
 function buildPlot() {
   const el = document.createElement('div'); el.className = 'panel'; el.id = 'pplot';
   el.innerHTML = `<div class="ph"><button class="hb" data-close aria-label="Voltar"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><b>Gráficos</b><button class="btn pri" id="pl-ins" style="margin-right:6px">Inserir no PDF</button></div>
-   <div class="plwrap"><div class="plside"><div id="pl-fns" class="plfns"></div>${keyRow()}<div id="pl-pts" class="plpts"></div></div>
+   <div class="plwrap"><div class="plside"><div id="pl-fns" class="plfns"></div><div id="pl-sugg" class="plsugg"></div>${keyRow()}<div id="pl-pts" class="plpts"></div></div>
    <div class="plcv"><canvas id="pl-cv"></canvas><div class="plz"><button class="hb" data-z="in" aria-label="Aproximar">${ico('zin')}</button><button class="hb" data-z="out" aria-label="Afastar">${ico('zout')}</button><button class="hb" data-z="fit" aria-label="Centralizar">${ico('home')}</button></div></div></div>`;
   document.body.appendChild(el);
   PL.el = el; PL.cv = $('#pl-cv', el);
   el.querySelector('[data-close]').onclick = () => closePanel('pplot');
-  el.addEventListener('input', e => { const i = e.target.closest('[data-fn]'); if (!i) return; setFn(+i.dataset.fn, i.value); i.parentElement.classList.toggle('err', !!PL.fns[+i.dataset.fn].err); PL.trace = null; plotSchedule(); });
+  el.addEventListener('input', e => { const i = e.target.closest('[data-fn]'); if (!i) return; PL.fns[+i.dataset.fn].isDefault = false; setFn(+i.dataset.fn, i.value); i.parentElement.classList.toggle('err', !!PL.fns[+i.dataset.fn].err); PL.trace = null; plotSchedule(); });
   el.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.sg) { const [gi, ii] = b.dataset.sg.split(':').map(Number); toggleSugg(SUGG.list[gi].items[ii].src); return; }
+    if (b.dataset.sga != null) { const g = SUGG.list[+b.dataset.sga]; if (g.items.every(it => isPlotted(it.src))) g.items.forEach(it => removeFnBySrc(it.src)); else addPlotFns(g.items.map(it => it.src)); renderFns(); renderSugg(); if (PL.needFit) fitView(); PL.trace = null; plotSchedule(); return; }
+    if (b.dataset.sgclear != null) { SUGG.list = []; saveSugg(); renderSugg(); return; }
+    if (b.id === 'pl-clear') { PL.fns = []; addFn(''); renderFns(); renderSugg(); PL.trace = null; plotSchedule(); return; }
     if (b.id === 'pl-add') { addFn(''); renderFns(); const ins = el.querySelectorAll('[data-fn]'); ins[ins.length - 1].focus(); }
-    else if (b.dataset.del != null) { PL.fns.splice(+b.dataset.del, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]); if (!PL.fns.length) addFn(''); renderFns(); PL.trace = null; plotSchedule(); }
+    else if (b.dataset.del != null) { PL.fns.splice(+b.dataset.del, 1); PL.fns.forEach((f, n) => f.color = PL_COLORS[n % PL_COLORS.length]); if (!PL.fns.length) addFn(''); renderFns(); renderSugg(); PL.trace = null; plotSchedule(); }
     else if (b.dataset.tog != null) { const f = PL.fns[+b.dataset.tog]; f.hidden = !f.hidden; b.classList.toggle('off', f.hidden); plotSchedule(); }
     else if (b.dataset.z) { if (b.dataset.z === 'fit') fitView(); else { const f = b.dataset.z === 'in' ? 1.5 : 1 / 1.5; PL.sx *= f; PL.sy *= f; } plotSchedule(); }
     else if (b.dataset.pt != null) { const p = PL.pts[+b.dataset.pt]; PL.trace = { ...p }; PL.cx = p.x; PL.cy = p.y; plotSchedule(); }
@@ -438,10 +519,12 @@ function plotTrace(cxp, cyp) {
 }
 function openPlot(exprs) {
   if (!PL.el) buildPlot();
-  if (exprs && exprs.length) { PL.fns = []; exprs.slice(0, 6).forEach(s => addFn(s)); }
-  if (!PL.fns.length) { addFn('x^2 - 2'); }
-  renderFns(); openPanel('pplot'); PL.trace = null;
-  requestAnimationFrame(() => { fitView(); plotSchedule(); });
+  let n = 0, first = !PL.fns.length;
+  if (exprs && exprs.length) n = addPlotFns(exprs);
+  if (!PL.fns.length) addFn('x^2 - 2', true);
+  renderFns(); renderSugg(); openPanel('pplot'); PL.trace = null;
+  requestAnimationFrame(() => { if (first || PL.needFit) fitView(); PL.needFit = false; plotSchedule(); });
+  return n;
 }
 async function plotInsert() {
   if (!S.doc) { toast('Abra ou crie um PDF primeiro.'); return; }

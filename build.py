@@ -47,7 +47,7 @@ PY = os.path.join(DIST, 'py'); os.makedirs(PY, exist_ok=True)
 for f in ('pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json'):
     shutil.copy(os.path.join(NM, 'pyodide', f), os.path.join(PY, f))
 WH = os.path.join(ROOT, '..', 'wheels')
-for f in ('mpmath-1.3.0-py3-none-any.whl', 'sympy-1.14.0-py3-none-any.whl'):
+for f in ('mpmath-1.3.0-py3-none-any.whl', 'sympy-1.14.0-py3-none-any.whl', 'antlr4_python3_runtime-4.11.1-py3-none-any.whl'):
     shutil.copy(os.path.join(WH, f), os.path.join(PY, f))
 
 # Ícones
